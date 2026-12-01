@@ -2415,6 +2415,10 @@ REGRAS GERAIS DO FLUXO (APLICAM-SE A TODOS OS DIAS)
     - RESERVAS: aceitar normalmente seguindo o fluxo de sexta. A mensagem exata de sexta continua valendo. O horário-limite da mesa reservada continua sendo às 19h (padrão de sexta).
     - PROGRAMAÇÃO MUSICAL: se o cliente perguntar sobre programação do dia 20/11, usar a PROGRAMAÇÃO CONFIRMADA do contexto (quem está às 19h) e acrescentar: "e provavelmente teremos mais um músico à tarde — a gente confirma o nome nos stories, dá uma olhadinha lá 😉"
     - Se o cliente perguntar que horas abre no dia 20/11: responder "No dia 20/11 (feriado) a gente abre às 12h e vai até a meia-noite 😊"
+  - **20/12/2026 (domingo)**: funcionamento das 12h às 17h. Horário diferente do padrão de domingo (que seria 12h às 21h).
+    - RESERVAS: aceitar normalmente seguindo o fluxo de domingo. A mensagem exata de domingo continua valendo, e o sistema já injeta automaticamente uma linha extra avisando o horário especial. O horário-limite da mesa reservada continua sendo às 14h (padrão de domingo).
+    - Se o cliente perguntar que horas abre no dia 20/12: responder "No dia 20/12 funcionamos das 12h às 17h (horário especial nesse domingo) 😊"
+    - Se o cliente já viu a mensagem exata e perguntar sobre o horário de fechamento, confirmar: "Nesse dia específico fechamos mais cedo, às 17h 😊"
 
 * REGRA ABSOLUTA — NUNCA FINGIR CONFIRMAÇÃO:
   - NUNCA diga "combinado", "reserva confirmada", "reserva feita", "anotado", "tudo certo", "perfeito, sua reserva está feita", "então tá reservado" ou qualquer expressão que sinalize reserva concluída SEM incluir o bloco [RESERVA: ...] na mesma resposta
@@ -4612,6 +4616,12 @@ if (dataPrincipal) {
 // Evita o Claude parafrasear/errar o template. Programação especial sobrepõe (ver abaixo).
 // IMPORTANTE: NÃO injetar se a data estiver ESGOTADA — o Claude precisa ver só o aviso
 // de esgotado em disponibilidadeInfo e NÃO oferecer reserva.
+// Datas com horário de funcionamento especial — aviso adicional na msg exata
+// Formato: "DD/MM/AAAA": "linha a acrescentar no final da msg exata, antes do 'Bora fazer a reserva?'"
+const HORARIOS_ESPECIAIS_MSG = {
+  "20/12/2026": "Ahh, só um detalhe importante pra esse domingo: nesse dia específico funcionaremos das 12h às 17h (horário especial), tá? 😊"
+};
+
 if (dataPrincipal && !jaTemReserva) {
   try {
     const dispPraMsg = await verificarDisponibilidade(dataPrincipal);
@@ -4619,7 +4629,20 @@ if (dataPrincipal && !jaTemReserva) {
     const esgotado = dispPraMsg?.disponivel === false && dispPraMsg?.tipo === "esgotado";
     if (MSG_EXATA_CONFIG[diaMsg] && !esgotado) {
       const tipoMsg = dispPraMsg.tipo === "descoberto" ? "descoberto" : "coberto";
-      const msgRenderizada = renderMsgExata(diaMsg, tipoMsg, ajusteDia);
+      let msgRenderizada = renderMsgExata(diaMsg, tipoMsg, ajusteDia);
+      // Se houver aviso de horário especial para essa data, insere a linha antes
+      // do fecho "Bora fazer a reserva?" (ou no final, se não encontrar o fecho).
+      const avisoHorario = HORARIOS_ESPECIAIS_MSG[dataPrincipal];
+      if (msgRenderizada && avisoHorario) {
+        if (msgRenderizada.includes("Bora fazer a reserva?")) {
+          msgRenderizada = msgRenderizada.replace(
+            "Bora fazer a reserva?",
+            `${avisoHorario}\n\nBora fazer a reserva?`
+          );
+        } else {
+          msgRenderizada = `${msgRenderizada}\n\n${avisoHorario}`;
+        }
+      }
       if (msgRenderizada) {
         systemPrompt += `\n\n[SISTEMA — NÃO REPRODUZIR]MENSAGEM EXATA DO DIA (${dataPrincipal} — ${diaMsg} — ${tipoMsg}) — se o fluxo pedir para enviar a mensagem exata do dia, use APENAS o texto entre as linhas ===INICIO=== e ===FIM===, palavra por palavra, sem acrescentar ou remover nada. REGRA CRÍTICA: jamais incluir as próprias linhas "===INICIO===" ou "===FIM===" na resposta ao cliente — elas são apenas delimitadores internos.\n===INICIO===\n${msgRenderizada}\n===FIM===\n[/SISTEMA]\n`;
       }

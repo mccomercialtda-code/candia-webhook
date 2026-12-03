@@ -590,6 +590,7 @@ async function verificarDisponibilidade(dataStr) {
 
   // Override manual tem prioridade sobre o Notion
   const override = await getOverride(dataISO);
+  if (override) console.log(`verificarDisponibilidade: override Redis para ${dataStr} (${dataISO}) = "${override}"`);
   if (override === "esg") return { disponivel: false, tipo: "esgotado", override: true, diaSemana };
   if (override === "ext") return { disponivel: true, tipo: "descoberto", override: true, vagasDescoberto: 1, diaSemana };
 
@@ -3415,7 +3416,7 @@ if (cmd.startsWith("/ajustar ")) {
     return;
   }
 
-  if (cmd.startsWith("/reservar ")) {
+  if (cmd.startsWith("/reservar ") || cmd.startsWith("/reserva ")) {
     let userId = raw.split(" ")[1]?.trim();
     if (!userId) { await notifyOwner("⚠️ Use: /reservar @username"); return; }
 
@@ -3490,7 +3491,7 @@ Campos:
 
 NÃO use o campo "encontrou". Sempre retorne o JSON com os campos preenchidos onde possível.
 
-Responda APENAS o JSON válido, sem markdown.`,
+Responda APENAS o JSON válido, começando com '{' e terminando com '}'. NUNCA escreva texto antes ou depois (sem "Para finalizar", "Aqui estão os dados", explicações, markdown ou comentários). A primeira caractere da sua resposta deve ser '{'.`,
           messages: [
             { role: "user", content: "Histórico da conversa:\n" + hist.map(h => h.role + ": " + h.content).join("\n") }
           ]
@@ -3499,8 +3500,31 @@ Responda APENAS o JSON válido, sem markdown.`,
 
       const claudeData = await claudeRes.json();
       const rawText = claudeData.content?.[0]?.text || "";
-      const clean = rawText.replace(/```json|```/g, "").trim();
-      const dados = JSON.parse(clean);
+      const semMarkdown = rawText.replace(/```json|```/g, "").trim();
+      // Claude as vezes escreve preamble tipo "Para finalizar, aqui estão os dados:" antes do JSON.
+      // Extrai apenas o primeiro bloco {...} balanceado.
+      function extrairPrimeiroJson(texto) {
+        const start = texto.indexOf("{");
+        if (start === -1) return null;
+        let depth = 0;
+        for (let i = start; i < texto.length; i++) {
+          if (texto[i] === "{") depth++;
+          else if (texto[i] === "}") {
+            depth--;
+            if (depth === 0) return texto.substring(start, i + 1);
+          }
+        }
+        return null;
+      }
+      const jsonStr = extrairPrimeiroJson(semMarkdown) || semMarkdown;
+      let dados;
+      try {
+        dados = JSON.parse(jsonStr);
+      } catch (parseErr) {
+        console.error(`Falha ao parsear JSON da /reservar para ${userId}. Resposta bruta:`, rawText);
+        await notifyOwner(`⚠️ Erro ao extrair dados de reserva: Claude devolveu resposta não-JSON. Trecho: "${rawText.substring(0, 200)}..."\n\nTente gravar manualmente ou refaça o /reservar.`);
+        return;
+      }
 
       // corrige ano se Claude inferiu ano anterior ao atual
       if (dados.data) {

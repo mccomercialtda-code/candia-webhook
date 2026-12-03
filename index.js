@@ -570,12 +570,22 @@ async function listarAlternativasFimDeSemana(dataStr) {
   return resultado;
 }
 
+// Datas esgotadas hardcoded — alternativa rápida quando o dono sabe
+// antecipadamente que o dia já encheu (ex: pré-reservas por fora do Notion).
+// Via Telegram, usar /data DD/MM esg para resultado equivalente via Redis.
+const DATAS_ESGOTADAS_HARDCODED = ["05/12/2026"];
+
 async function verificarDisponibilidade(dataStr) {
   const diaSemana = getDiaSemana(dataStr);
   const dataISO = convertDateToISO(dataStr);
   if (!dataISO) {
     console.warn(`verificarDisponibilidade: data inválida "${dataStr}" — devolvendo sem_data`);
     return { disponivel: false, tipo: "sem_data", diaSemana: null };
+  }
+
+  // Esgotado hardcoded (datas conhecidas antecipadamente)
+  if (DATAS_ESGOTADAS_HARDCODED.includes(dataStr)) {
+    return { disponivel: false, tipo: "esgotado", override: true, diaSemana };
   }
 
   // Override manual tem prioridade sobre o Notion

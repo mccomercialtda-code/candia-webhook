@@ -3189,6 +3189,44 @@ async function handleTelegramCommand(text) {
     return;
   }
        
+  // Re-envia a última resposta do bot pra um cliente — útil pra recuperar
+  // mensagens que não chegaram (ex: token expirado, API fora do ar).
+  // Uso: /reenviar @usuario  OU  /reenviar <id numerico>
+  if (cmd.startsWith("/reenviar ") || cmd.startsWith("/reenvio ")) {
+    const rest = raw.split(" ").slice(1).join(" ").trim();
+    if (!rest) { await notifyOwner("⚠️ Use: /reenviar @usuario  OU  /reenviar <id>"); return; }
+    let targetId = rest;
+    if (targetId.startsWith("@")) {
+      const username = targetId.slice(1).toLowerCase();
+      const res = await fetch(`${UPSTASH_URL}/keys/ig_username:*`, {
+        headers: { Authorization: `Bearer ${UPSTASH_TOKEN}` }
+      });
+      const data = await res.json();
+      const keys = data.result || [];
+      let found = null;
+      for (const key of keys) {
+        const val = await redisGet(key);
+        if (val && val.toLowerCase() === username) {
+          found = key.replace("ig_username:", "");
+          break;
+        }
+      }
+      if (!found) { await notifyOwner(`⚠️ Usuário ${targetId} não encontrado no cache.`); return; }
+      targetId = found;
+    }
+    const ultima = await redisGet(`ultima_resposta_bot:${targetId}`);
+    if (!ultima) { await notifyOwner(`⚠️ Nenhuma última resposta armazenada para ${targetId} (expirou após 7 dias).`); return; }
+    try {
+      await redisSet(`echo_bot:${targetId}`, "1", 180);
+      await sendInstagramMessage(targetId, ultima);
+      const uname = await redisGet(`ig_username:${targetId}`);
+      await notifyOwner(`✅ Última resposta reenviada para ${targetId}${uname ? ` (@${uname})` : ""}:\n\n"${ultima.substring(0, 200)}${ultima.length > 200 ? "..." : ""}"`);
+    } catch (err) {
+      await notifyOwner(`⚠️ Falha ao reenviar para ${targetId}: ${err.message}`);
+    }
+    return;
+  }
+
  if (cmd.startsWith("/start") || cmd.startsWith("/reativar")) {
     // /reativar é alias de /start pra retrocompatibilidade
     const parts = raw.split(" ");
@@ -3878,6 +3916,7 @@ if (cmd === "/desescalar-todos" || cmd === "/desescalar_todos") {
 /start — Reativa bot globalmente e libera fora do horário por 1h
 /start ID|@user — Reativa usuário específico (limpa pausa/escalada/follow-up) e libera fora do horário 1h
 /reativar ID|@user — Alias de /start (retrocompatibilidade)
+/reenviar ID|@user — Re-envia a última resposta do bot (útil quando token expirado deixou msg sem entregar)
 /pausar — Pausa o bot globalmente (até 7 dias)
 /retomar — Despausa TODAS conversas pausadas e reprocessa filas
 /retomar ID|@user — Reinjeta a última mensagem do cliente e reprocessa (use quando o cliente já mandou mas o bot ignorou)

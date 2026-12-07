@@ -5620,6 +5620,17 @@ if (message) {
 
 app.listen(PORT, async () => {
   console.log(`Servidor rodando na porta ${PORT}`);
+  // Diagnóstico do IG_TOKEN (sem vazar o valor — só tamanho e prefixo/sufixo)
+  if (!IG_TOKEN) {
+    console.error("⚠️ IG_TOKEN NÃO está definido no ambiente!");
+  } else {
+    const tokenLen = IG_TOKEN.length;
+    const prefix = IG_TOKEN.substring(0, 10);
+    const suffix = IG_TOKEN.substring(IG_TOKEN.length - 6);
+    const temEspaco = /\s/.test(IG_TOKEN);
+    const temAspas = /["']/.test(IG_TOKEN);
+    console.log(`IG_TOKEN carregado: tamanho=${tokenLen} prefixo="${prefix}..." sufixo="...${suffix}" temEspaco=${temEspaco} temAspas=${temAspas}`);
+  }
   agendarLimpezaDiaria();
   agendarRotinasDiarias();
   agendarVerificacaoHorario();

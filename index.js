@@ -1055,7 +1055,7 @@ async function enviarLembretes2Dias() {
     }
 
     try {
-      const igRes = await fetch(`https://graph.instagram.com/v25.0/${IG_ACCOUNT_ID}/messages`, {
+      const igRes = await fetch(`https://graph.facebook.com/v25.0/${IG_ACCOUNT_ID}/messages`, {
         method: "POST",
         headers: {
           "content-type": "application/json",
@@ -4023,7 +4023,7 @@ async function buscarUsernameInstagram(userId) {
   try {
     const cached = await redisGet(`ig_username:${userId}`);
     if (cached) return cached;
-    const res = await fetch(`https://graph.instagram.com/v25.0/${userId}?fields=username&access_token=${IG_TOKEN}`);
+    const res = await fetch(`https://graph.facebook.com/v25.0/${userId}?fields=username&access_token=${IG_TOKEN}`);
     const data = await res.json();
     const username = data.username || null;
     if (username) await redisSet(`ig_username:${userId}`, username, 86400 * 90);
@@ -4075,7 +4075,7 @@ async function sendInstagramMessage(userId, text) {
   const partes = dividirMensagem(limpo, 900);
   for (let i = 0; i < partes.length; i++) {
     const parte = partes[i];
-    const igRes = await fetch(`https://graph.instagram.com/v25.0/${IG_ACCOUNT_ID}/messages`, {
+    const igRes = await fetch(`https://graph.facebook.com/v25.0/${IG_ACCOUNT_ID}/messages`, {
       method: "POST",
       headers: {
         "content-type": "application/json",

@@ -5452,6 +5452,147 @@ app.options("/api/programacao-completa", (req, res) => {
   res.status(204).end();
 });
 
+// ─── Endpoint /api/chat — widget "Fale Conosco" do site ocandia.com.br ────
+// Rate limit simples por IP: 30 msg / 10 min
+const _chatRateLimit = new Map(); // ip -> { count, reset }
+function chatSetCors(req, res) {
+  const origin = req.headers.origin || "";
+  const allowed = PROG_ALLOWED_ORIGINS.includes(origin) || /\.vercel\.app$/.test(origin);
+  if (allowed) res.set("Access-Control-Allow-Origin", origin);
+}
+
+app.options("/api/chat", (req, res) => {
+  chatSetCors(req, res);
+  res.set("Access-Control-Allow-Methods", "POST, OPTIONS");
+  res.set("Access-Control-Allow-Headers", "Content-Type");
+  res.status(204).end();
+});
+
+app.post("/api/chat", async (req, res) => {
+  chatSetCors(req, res);
+  try {
+    const { sessionId, message } = req.body || {};
+    if (!sessionId || typeof sessionId !== "string" || sessionId.length < 8 || sessionId.length > 80) {
+      return res.status(400).json({ error: "sessionId inválido" });
+    }
+    if (!message || typeof message !== "string") {
+      return res.status(400).json({ error: "mensagem vazia" });
+    }
+    const msg = message.trim().slice(0, 1200);
+    if (!msg) return res.status(400).json({ error: "mensagem vazia" });
+
+    // Rate limit por IP
+    const ip = (req.headers["x-forwarded-for"] || req.ip || "unknown").split(",")[0].trim();
+    const now = Date.now();
+    const bucket = _chatRateLimit.get(ip);
+    if (bucket && now < bucket.reset) {
+      if (bucket.count >= 30) {
+        return res.status(429).json({ error: "muitas mensagens em pouco tempo, tenta de novo daqui a pouco" });
+      }
+      bucket.count++;
+    } else {
+      _chatRateLimit.set(ip, { count: 1, reset: now + 10 * 60 * 1000 });
+    }
+
+    // Histórico por sessão
+    const key = `web_chat:${sessionId}`;
+    let history = [];
+    try {
+      const raw = await redisGet(key);
+      if (raw) history = JSON.parse(raw);
+    } catch {}
+    if (!Array.isArray(history)) history = [];
+
+    history.push({ role: "user", content: msg });
+    if (history.length > 40) history.splice(0, history.length - 40);
+
+    // Prompt do sistema — reusa o bot com adaptação de canal
+    const dataPrincipal = getPrimaryDate(extractExplicitDates(msg), msg, history);
+    let disponibilidadeInfo = null;
+    try {
+      if (dataPrincipal) {
+        const disp = await verificarDisponibilidade(dataPrincipal);
+        if (disp) {
+          if (disp.disponivel === false && disp.tipo === "esgotado") {
+            disponibilidadeInfo = `Data ${dataPrincipal} (${disp.diaSemana}) está esgotada.\n`;
+          } else if (disp.tipo === "descoberto") {
+            disponibilidadeInfo = `Data ${dataPrincipal} (${disp.diaSemana}): disponível — provavelmente área externa.\n`;
+          } else if (disp.tipo === "coberto") {
+            disponibilidadeInfo = `Data ${dataPrincipal} (${disp.diaSemana}): disponível.\n`;
+          }
+        }
+      }
+    } catch {}
+
+    let systemPrompt = getSystemPrompt(disponibilidadeInfo, null);
+    systemPrompt += `\n\n[SISTEMA — NÃO REPRODUZIR]CANAL DE ATENDIMENTO: o cliente NÃO está no Instagram Direct — está conversando pelo nosso SITE (ocandia.com.br). Jamais mande ele pro Instagram. Siga TODO o resto do fluxo normal de reserva: peça nome completo, telefone, data, quantidade de pessoas, e gere o bloco [RESERVA:] quando tiver os 4 dados. Se o cliente quiser ver fotos ou vídeos, aí sim pode direcionar pros stories do @ocandiabar.[/SISTEMA]\n`;
+
+    // Chamada ao Claude
+    let reply = "";
+    try {
+      const resClaude = await fetch("https://api.anthropic.com/v1/messages", {
+        method: "POST",
+        headers: {
+          "content-type": "application/json",
+          "x-api-key": CLAUDE_API_KEY,
+          "anthropic-version": "2023-06-01"
+        },
+        body: JSON.stringify({
+          model: "claude-sonnet-4-6",
+          max_tokens: 800,
+          system: systemPrompt,
+          messages: history.map(h => ({ role: h.role, content: h.content }))
+        })
+      });
+      const claudeData = await resClaude.json();
+      reply = claudeData?.content?.[0]?.text || "";
+    } catch (err) {
+      console.error("Erro Claude no /api/chat:", err);
+      return res.status(503).json({ error: "serviço temporariamente indisponível" });
+    }
+
+    // Processa reserva se Claude emitiu bloco (reserva via site)
+    const reservaMatch = reply.match(/\[RESERVA:([^\]]+)\]/);
+    let reservaGravada = false;
+    if (reservaMatch) {
+      try {
+        const reserva = extractReservation(reply);
+        if (reserva && reserva.data && reserva.aniversariante && reserva.contato && reserva.total_esperado) {
+          reserva.observacao = (reserva.observacao || "") + " | Reserva via site ocandia.com.br";
+          try { reserva.dia = getDiaSemana(reserva.data).toUpperCase(); } catch {}
+          const ok = await salvarReservaNaNotion(reserva, `site_${sessionId}`);
+          if (ok) {
+            reservaGravada = true;
+            const uname = reserva.aniversariante || "cliente";
+            await notifyOwner(`✅ Reserva via site: ${uname} | ${reserva.data} | ${reserva.total_esperado} pessoas | ${reserva.contato}`);
+          }
+        }
+      } catch (err) {
+        console.error("Erro ao gravar reserva via site:", err);
+      }
+    }
+
+    // Limpa marcadores internos antes de enviar ao cliente
+    const cleanReply = reply
+      .replace(/\[(?:CONSULTAR|RESERVA|ESCALAR|BRIEFING)[^\]]*\]/gs, "")
+      .replace(/<<<\s*MSG_EXATA\s*/g, "")
+      .replace(/\s*MSG_EXATA\s*>>>/g, "")
+      .replace(/={3,}\s*INICIO\s*={3,}/g, "")
+      .replace(/={3,}\s*FIM\s*={3,}/g, "")
+      .replace(/\[SISTEMA[^\]]*\]/g, "")
+      .replace(/\[\/SISTEMA\]/g, "")
+      .trim();
+
+    history.push({ role: "assistant", content: cleanReply });
+    try { await redisSet(key, JSON.stringify(history), 60 * 60 * 24 * 2); } catch {}
+
+    res.json({ reply: cleanReply, reservaGravada });
+  } catch (err) {
+    console.error("Erro no /api/chat:", err);
+    res.status(500).json({ error: "erro interno" });
+  }
+});
+
 app.get("/", (req, res) => {
   const mode = req.query["hub.mode"];
   const token = req.query["hub.verify_token"];

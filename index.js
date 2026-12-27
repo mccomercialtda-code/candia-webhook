@@ -5519,20 +5519,40 @@ app.post("/api/chat", async (req, res) => {
     history.push({ role: "user", content: msg });
     if (history.length > 40) history.splice(0, history.length - 40);
 
-    // Prompt do sistema — reusa o bot com adaptação de canal
-    // (versao inline do getPrimaryDate — a original é aninhada em processMessages)
+    // Resolve a data principal:
+    // 1. Data explícita na mensagem atual (mais recente ganha)
+    // 2. Senão, última data explícita das últimas 3 mensagens do histórico
+    let dataPrincipal = null;
     const explicitDatesMsg = extractExplicitDates(msg);
-    const dataPrincipal = explicitDatesMsg.length > 0 ? explicitDatesMsg[0] : null;
+    if (explicitDatesMsg.length > 0) {
+      dataPrincipal = explicitDatesMsg[explicitDatesMsg.length - 1];
+    } else {
+      const ultimasMsgs = history.slice(-4).map(h => h.content || "").join(" ");
+      const datasRecentes = extractExplicitDates(ultimasMsgs);
+      if (datasRecentes.length > 0) dataPrincipal = datasRecentes[datasRecentes.length - 1];
+    }
+
+    // Verifica se a data está no passado
+    let dataNoPassado = false;
+    if (dataPrincipal) {
+      try {
+        const [d, m, a] = dataPrincipal.split("/");
+        const dtP = new Date(`${a}-${m.padStart(2,"0")}-${d.padStart(2,"0")}T00:00:00-03:00`);
+        const hoje = getDataBrasilia();
+        dataNoPassado = !isNaN(dtP.getTime()) && dtP < hoje;
+      } catch {}
+    }
+
     let disponibilidadeInfo = null;
     try {
-      if (dataPrincipal) {
+      if (dataPrincipal && !dataNoPassado) {
         const disp = await verificarDisponibilidade(dataPrincipal);
         if (disp) {
           if (disp.disponivel === false && disp.tipo === "esgotado") {
             disponibilidadeInfo = `Data ${dataPrincipal} (${disp.diaSemana}) está esgotada.\n`;
           } else if (disp.tipo === "descoberto") {
             disponibilidadeInfo = `Data ${dataPrincipal} (${disp.diaSemana}): disponível — provavelmente área externa.\n`;
-          } else if (disp.tipo === "coberto") {
+          } else if (disp.tipo === "coberto" || disp.tipo === "sem_limite") {
             disponibilidadeInfo = `Data ${dataPrincipal} (${disp.diaSemana}): disponível.\n`;
           }
         }
@@ -5540,7 +5560,42 @@ app.post("/api/chat", async (req, res) => {
     } catch {}
 
     let systemPrompt = getSystemPrompt(disponibilidadeInfo, null);
+
+    // Canal
     systemPrompt += `\n\n[SISTEMA — NÃO REPRODUZIR]CANAL DE ATENDIMENTO: o cliente NÃO está no Instagram Direct — está conversando pelo nosso SITE (ocandia.com.br). Jamais mande ele pro Instagram. Siga TODO o resto do fluxo normal de reserva: peça nome completo, telefone, data, quantidade de pessoas, e gere o bloco [RESERVA:] quando tiver os 4 dados. Se o cliente quiser ver fotos ou vídeos, aí sim pode direcionar pros stories do @ocandiabar.[/SISTEMA]\n`;
+
+    // Data no passado → BLOQUEIA reserva, pede confirmação
+    if (dataPrincipal && dataNoPassado) {
+      const hojeStr = dateToBR(getDataBrasilia());
+      systemPrompt += `\n\n[SISTEMA — NÃO REPRODUZIR]⚠️ DATA NO PASSADO: a data ${dataPrincipal} JÁ PASSOU. Hoje é ${hojeStr}. REGRA OBRIGATÓRIA: NÃO confirmar reserva, NÃO enviar mensagem exata do dia, NÃO gerar [RESERVA:]. Responder: "Essa data (${dataPrincipal}) já passou 😅 Pode me confirmar a data correta da reserva?" e aguardar o cliente responder.[/SISTEMA]\n`;
+    }
+
+    // FATO AUTORITATIVO — dia da semana real da data
+    if (dataPrincipal && !dataNoPassado) {
+      try {
+        const diaReal = getDiaSemana(dataPrincipal);
+        if (diaReal) {
+          const diaCap = diaReal.charAt(0).toUpperCase() + diaReal.slice(1);
+          systemPrompt += `\n\n[SISTEMA — NÃO REPRODUZIR]FATO AUTORITATIVO — DIA DA SEMANA DA DATA PRINCIPAL:\nA data ${dataPrincipal} cai numa **${diaReal.toUpperCase()}** (não calcule nem adivinhe — use este valor).\n- No bloco [RESERVA:], o campo "dia=" DEVE ser "${diaReal}".\n- No modelo de confirmação, "Dia:" DEVE ser "${diaCap}".\n- Os limites (horário-limite, lugares garantidos) devem seguir as regras de "${diaReal}".\n[/SISTEMA]\n`;
+        }
+      } catch {}
+    }
+
+    // MSG_EXATA pra sex/sáb/dom
+    if (dataPrincipal && !dataNoPassado) {
+      try {
+        const disp = await verificarDisponibilidade(dataPrincipal);
+        const diaMsg = disp?.diaSemana;
+        const esgotado = disp?.disponivel === false && disp?.tipo === "esgotado";
+        if (MSG_EXATA_CONFIG[diaMsg] && !esgotado) {
+          const tipoMsg = disp.tipo === "descoberto" ? "descoberto" : "coberto";
+          const msgRenderizada = renderMsgExata(diaMsg, tipoMsg, null);
+          if (msgRenderizada) {
+            systemPrompt += `\n\n[SISTEMA — NÃO REPRODUZIR]MENSAGEM EXATA DO DIA (${dataPrincipal} — ${diaMsg} — ${tipoMsg}) — se o fluxo pedir a mensagem exata do dia, copie EXATAMENTE o texto entre ===INICIO=== e ===FIM===, palavra por palavra. JAMAIS inclua "===INICIO===" ou "===FIM===" na resposta.\n===INICIO===\n${msgRenderizada}\n===FIM===\n[/SISTEMA]\n`;
+          }
+        }
+      } catch {}
+    }
 
     // Chamada ao Claude
     let reply = "";

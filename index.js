@@ -5468,6 +5468,19 @@ app.options("/api/chat", (req, res) => {
   res.status(204).end();
 });
 
+// Healthcheck pra o widget do site confirmar que o backend está vivo
+app.get("/api/health", (req, res) => {
+  chatSetCors(req, res);
+  res.set("Cache-Control", "no-store");
+  res.json({ ok: true, time: Date.now() });
+});
+app.options("/api/health", (req, res) => {
+  chatSetCors(req, res);
+  res.set("Access-Control-Allow-Methods", "GET, OPTIONS");
+  res.set("Access-Control-Allow-Headers", "Content-Type");
+  res.status(204).end();
+});
+
 app.post("/api/chat", async (req, res) => {
   chatSetCors(req, res);
   try {

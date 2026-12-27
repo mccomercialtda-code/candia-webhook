@@ -5520,7 +5520,9 @@ app.post("/api/chat", async (req, res) => {
     if (history.length > 40) history.splice(0, history.length - 40);
 
     // Prompt do sistema — reusa o bot com adaptação de canal
-    const dataPrincipal = getPrimaryDate(extractExplicitDates(msg), msg, history);
+    // (versao inline do getPrimaryDate — a original é aninhada em processMessages)
+    const explicitDatesMsg = extractExplicitDates(msg);
+    const dataPrincipal = explicitDatesMsg.length > 0 ? explicitDatesMsg[0] : null;
     let disponibilidadeInfo = null;
     try {
       if (dataPrincipal) {

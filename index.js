@@ -5602,7 +5602,15 @@ app.post("/api/chat", async (req, res) => {
     res.json({ reply: cleanReply, reservaGravada });
   } catch (err) {
     console.error("Erro no /api/chat:", err);
-    res.status(500).json({ error: "erro interno" });
+    res.status(500).json({
+      error: "erro interno",
+      // DEBUG temporário — vou tirar depois
+      debug: {
+        name: err && err.name,
+        message: err && err.message && String(err.message).slice(0, 300),
+        stack: err && err.stack && String(err.stack).split("\n").slice(0, 4).join(" | ")
+      }
+    });
   }
 });
 

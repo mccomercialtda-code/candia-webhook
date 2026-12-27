@@ -5278,6 +5278,81 @@ if (escalation) {
 
 // ─── Rotas Express ────────────────────────────────────────────────────────────
 
+// Endpoint público: programação da próxima semana (consumida pelo site ocandia.com.br)
+// Cache in-memory de 10min pra reduzir carga no Notion
+const _progCache = { data: null, exp: 0 };
+const PROG_CACHE_TTL_MS = 10 * 60 * 1000;
+const PROG_ALLOWED_ORIGINS = [
+  "https://ocandia.com.br",
+  "https://www.ocandia.com.br",
+  "https://candia-site.vercel.app"
+];
+
+app.get("/api/programacao-semana", async (req, res) => {
+  // CORS — libera pros domínios conhecidos + preview urls do vercel
+  const origin = req.headers.origin || "";
+  const allowed = PROG_ALLOWED_ORIGINS.includes(origin) || /\.vercel\.app$/.test(origin);
+  if (allowed) res.set("Access-Control-Allow-Origin", origin);
+  res.set("Access-Control-Allow-Methods", "GET");
+  res.set("Cache-Control", "public, max-age=300"); // CDN/browser cache 5min
+
+  try {
+    const agora = Date.now();
+    if (_progCache.data && agora < _progCache.exp) {
+      return res.json({ ...( _progCache.data), cached: true });
+    }
+
+    const hoje = getDataBrasilia();
+    const diasOut = [];
+    for (let i = 0; i < 7; i++) {
+      const d = new Date(hoje.getTime());
+      d.setDate(hoje.getDate() + i);
+      const iso = `${d.getFullYear()}-${String(d.getMonth()+1).padStart(2,"0")}-${String(d.getDate()).padStart(2,"0")}`;
+      const dataBR = `${String(d.getDate()).padStart(2,"0")}/${String(d.getMonth()+1).padStart(2,"0")}/${d.getFullYear()}`;
+      const diaSemanaLabel = getDiaSemana(dataBR);
+      let eventos = [];
+      try {
+        const prog = await buscarProgramacaoPorData(iso);
+        if (prog && prog.linhas) {
+          // Converte linhas "- 19:00:00 — @artista — Estilo" em array estruturado
+          eventos = prog.linhas.split("\n").map(linha => {
+            const clean = linha.replace(/^- /, "").trim();
+            const partes = clean.split(" — ");
+            const horario = partes[0] ? partes[0].substring(0, 5) : ""; // "19:00:00" -> "19:00"
+            const quem = partes[1] || "";
+            const estilo = partes[2] || "";
+            return { horario, quem, estilo };
+          }).sort((a, b) => a.horario.localeCompare(b.horario));
+        }
+      } catch (err) {
+        console.error(`Erro ao buscar programação do dia ${iso} no endpoint:`, err);
+      }
+      diasOut.push({ iso, dataBR, diaSemana: diaSemanaLabel, eventos });
+    }
+
+    const payload = {
+      geradoEm: new Date().toISOString(),
+      dias: diasOut
+    };
+    _progCache.data = payload;
+    _progCache.exp = agora + PROG_CACHE_TTL_MS;
+    return res.json(payload);
+  } catch (err) {
+    console.error("Erro no endpoint /api/programacao-semana:", err);
+    return res.status(500).json({ error: "interno" });
+  }
+});
+
+// Preflight CORS
+app.options("/api/programacao-semana", (req, res) => {
+  const origin = req.headers.origin || "";
+  const allowed = PROG_ALLOWED_ORIGINS.includes(origin) || /\.vercel\.app$/.test(origin);
+  if (allowed) res.set("Access-Control-Allow-Origin", origin);
+  res.set("Access-Control-Allow-Methods", "GET, OPTIONS");
+  res.set("Access-Control-Allow-Headers", "Content-Type");
+  res.status(204).end();
+});
+
 app.get("/", (req, res) => {
   const mode = req.query["hub.mode"];
   const token = req.query["hub.verify_token"];

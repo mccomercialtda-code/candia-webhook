@@ -5353,6 +5353,105 @@ app.options("/api/programacao-semana", (req, res) => {
   res.status(204).end();
 });
 
+// Endpoint público: toda a programação de hoje em diante (até ~90 dias)
+// Usado pela página /programacao do site
+const _progCompletaCache = { data: null, exp: 0 };
+async function buscarProgramacaoFutura() {
+  try {
+    const hoje = getDataBrasilia();
+    const hojeISO = `${hoje.getFullYear()}-${String(hoje.getMonth()+1).padStart(2,"0")}-${String(hoje.getDate()).padStart(2,"0")}`;
+    const resultados = [];
+    let hasMore = true;
+    let cursor = undefined;
+    while (hasMore) {
+      const body = {
+        filter: { property: "Data", date: { on_or_after: hojeISO } },
+        sorts: [{ property: "Data", direction: "ascending" }],
+        page_size: 100
+      };
+      if (cursor) body.start_cursor = cursor;
+      const res = await fetch(`https://api.notion.com/v1/databases/${NOTION_PROGRAMACAO_DB_ID}/query`, {
+        method: "POST",
+        headers: {
+          "Authorization": `Bearer ${NOTION_TOKEN}`,
+          "Content-Type": "application/json",
+          "Notion-Version": "2022-06-28"
+        },
+        body: JSON.stringify(body)
+      });
+      const data = await res.json();
+      if (!data || !Array.isArray(data.results)) break;
+      resultados.push(...data.results);
+      hasMore = !!data.has_more;
+      cursor = data.next_cursor;
+      if (resultados.length > 500) break; // salvaguarda
+    }
+    // mapeia pros campos que o site precisa
+    const porDia = {};
+    for (const p of resultados) {
+      const dataProp = p.properties?.Data?.date?.start;
+      if (!dataProp) continue;
+      const iso = dataProp.substring(0, 10);
+      const artista = p.properties?.Artista?.title?.[0]?.plain_text || "A confirmar";
+      const horarioProp = p.properties?.Horario;
+      const horario = (
+        horarioProp?.select?.name ||
+        horarioProp?.rich_text?.[0]?.plain_text ||
+        horarioProp?.date?.start ||
+        ""
+      ).trim();
+      const estilo = (p.properties?.Estilo?.rich_text?.[0]?.plain_text || "").trim();
+      const igRaw = (p.properties?.Instagram?.rich_text?.[0]?.plain_text || "").trim();
+      const instagram = igRaw ? (igRaw.startsWith("@") ? igRaw : `@${igRaw}`) : "";
+      if (!porDia[iso]) porDia[iso] = [];
+      porDia[iso].push({
+        horario: horario ? horario.substring(0, 5) : "",
+        quem: instagram || artista,
+        estilo
+      });
+    }
+    const dias = Object.keys(porDia).sort().map(iso => {
+      const [y, m, d] = iso.split("-");
+      return {
+        iso,
+        dataBR: `${d}/${m}/${y}`,
+        diaSemana: getDiaSemana(`${d}/${m}/${y}`),
+        eventos: porDia[iso].sort((a, b) => a.horario.localeCompare(b.horario))
+      };
+    });
+    return { geradoEm: new Date().toISOString(), dias };
+  } catch (err) {
+    console.error("Erro em buscarProgramacaoFutura:", err);
+    return { geradoEm: new Date().toISOString(), dias: [] };
+  }
+}
+
+app.get("/api/programacao-completa", async (req, res) => {
+  const origin = req.headers.origin || "";
+  const allowed = PROG_ALLOWED_ORIGINS.includes(origin) || /\.vercel\.app$/.test(origin);
+  if (allowed) res.set("Access-Control-Allow-Origin", origin);
+  res.set("Access-Control-Allow-Methods", "GET");
+  res.set("Cache-Control", "public, max-age=300");
+
+  const agora = Date.now();
+  if (_progCompletaCache.data && agora < _progCompletaCache.exp) {
+    return res.json({ ..._progCompletaCache.data, cached: true });
+  }
+  const payload = await buscarProgramacaoFutura();
+  _progCompletaCache.data = payload;
+  _progCompletaCache.exp = agora + PROG_CACHE_TTL_MS;
+  res.json(payload);
+});
+
+app.options("/api/programacao-completa", (req, res) => {
+  const origin = req.headers.origin || "";
+  const allowed = PROG_ALLOWED_ORIGINS.includes(origin) || /\.vercel\.app$/.test(origin);
+  if (allowed) res.set("Access-Control-Allow-Origin", origin);
+  res.set("Access-Control-Allow-Methods", "GET, OPTIONS");
+  res.set("Access-Control-Allow-Headers", "Content-Type");
+  res.status(204).end();
+});
+
 app.get("/", (req, res) => {
   const mode = req.query["hub.mode"];
   const token = req.query["hub.verify_token"];

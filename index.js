@@ -938,6 +938,7 @@ async function buscarProgramacaoPorData(dataISO) {
       let especial = false;
       let mensagemExata = null;
       let instrucoes = null;
+      const eventos = [];
       const linhas = results.map(p => {
         if (p.properties?.["Especial"]?.checkbox) {
           especial = true;
@@ -958,13 +959,14 @@ async function buscarProgramacaoPorData(dataISO) {
         const estilo = (p.properties?.Estilo?.rich_text?.[0]?.plain_text || "").trim();
         const igRaw = (p.properties?.Instagram?.rich_text?.[0]?.plain_text || "").trim();
         const instagram = igRaw ? (igRaw.startsWith("@") ? igRaw : `@${igRaw}`) : "";
+        eventos.push({ horario, nome: artista, instagram, estilo });
         const partes = [];
         if (horario) partes.push(horario);
         partes.push(instagram || artista);
         if (estilo) partes.push(estilo);
         return `- ${partes.join(" — ")}`;
       });
-      return { linhas: linhas.join("\n"), especial, mensagemExata, instrucoes };
+      return { linhas: linhas.join("\n"), especial, mensagemExata, instrucoes, eventos };
     }
     return null;
   } catch (err) {
@@ -5313,16 +5315,27 @@ app.get("/api/programacao-semana", async (req, res) => {
       let eventos = [];
       try {
         const prog = await buscarProgramacaoPorData(iso);
-        if (prog && prog.linhas) {
-          // Converte linhas "- 19:00:00 — @artista — Estilo" em array estruturado
-          eventos = prog.linhas.split("\n").map(linha => {
-            const clean = linha.replace(/^- /, "").trim();
-            const partes = clean.split(" — ");
-            const horario = partes[0] ? partes[0].substring(0, 5) : ""; // "19:00:00" -> "19:00"
-            const quem = partes[1] || "";
-            const estilo = partes[2] || "";
-            return { horario, quem, estilo };
-          }).sort((a, b) => a.horario.localeCompare(b.horario));
+        if (prog) {
+          if (Array.isArray(prog.eventos)) {
+            // Novo formato: usa objetos estruturados com nome + instagram separados
+            eventos = prog.eventos.map(ev => ({
+              horario: (ev.horario || "").substring(0, 5),
+              nome: ev.nome || "",
+              instagram: ev.instagram || "",
+              quem: ev.instagram || ev.nome || "",
+              estilo: ev.estilo || ""
+            })).sort((a, b) => (a.horario || "").localeCompare(b.horario || ""));
+          } else if (prog.linhas) {
+            // Fallback: formato antigo (string "linhas")
+            eventos = prog.linhas.split("\n").map(linha => {
+              const clean = linha.replace(/^- /, "").trim();
+              const partes = clean.split(" — ");
+              const horario = partes[0] ? partes[0].substring(0, 5) : "";
+              const quem = partes[1] || "";
+              const estilo = partes[2] || "";
+              return { horario, nome: "", instagram: "", quem, estilo };
+            }).sort((a, b) => a.horario.localeCompare(b.horario));
+          }
         }
       } catch (err) {
         console.error(`Erro ao buscar programação do dia ${iso} no endpoint:`, err);
